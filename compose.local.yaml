@@ -1,0 +1,78 @@
+# 로컬 모델 연동 오버라이드 (NVIDIA NIM/API 대신 서버 내부 모델)
+#  - LLM: 기존 SGLang Qwen3.8-27B 컨테이너(kakao-qwen38-sglang)를 이 네트워크에 연결(별칭 qwen-llm)
+#  - EMBED: vLLM Qwen3-Embedding-0.6B (GPU 0)
+#  - RERANK: vLLM bge-reranker-v2-m3 (GPU 0, /v1/rerank)
+#  - 모든 포트 127.0.0.1 바인딩(공용 서버 외부 비공개), 컨테이너 이름 ao- 접두사
+# 실행: docker compose -p auto-ontology -f docker-compose.yml -f compose.local.yaml up -d
+
+services:
+  postgres:
+    container_name: ao-postgres
+    volumes: !override
+      - /srv/apps/auto-ontology/data/postgres:/var/lib/postgresql/data
+    ports: !override
+      - "127.0.0.1:${POSTGRES_PORT}:5432"
+  pgadmin:
+    container_name: ao-pgadmin
+    volumes: !override
+      - /srv/apps/auto-ontology/data/pgadmin:/var/lib/pgadmin
+    ports: !override
+      - "127.0.0.1:5052:80"
+  auto-ontology:
+    container_name: ao-backend
+    volumes:
+      - /srv/apps/auto-ontology/patches/postgres.py:/app/auto_ontology/vdb/postgres.py:ro
+      - /srv/apps/auto-ontology/patches/llm_invoke.py:/app/auto_ontology/utils/llm_invoke.py:ro
+    ports: !override
+      - "127.0.0.1:3301:3001"
+  ingestion-service:
+    container_name: ao-ingestion
+    volumes:
+      - /srv/apps/auto-ontology/patches/postgres.py:/app/auto_ontology/vdb/postgres.py:ro
+      - /srv/apps/auto-ontology/patches/llm_invoke.py:/app/auto_ontology/utils/llm_invoke.py:ro
+    ports: !override
+      - "127.0.0.1:3302:3002"
+  auto-ontology-migrate:
+    container_name: ao-migrate
+  frontend-migrate:
+    container_name: ao-frontend-migrate
+  auto-ontology-frontend:
+    container_name: ao-frontend
+    ports: !override
+      - "127.0.0.1:3300:3000"
+
+  ao-embed:
+    image: vllm/vllm-openai:v0.17.0
+    container_name: ao-embed
+    restart: unless-stopped
+    environment:
+      HF_HUB_OFFLINE: "1"
+      NVIDIA_VISIBLE_DEVICES: "0"
+    volumes:
+      - /srv/huggingface/hub/models--Qwen--Qwen3-Embedding-0.6B:/models/embed:ro
+    command: ["--model", "/models/embed/snapshots/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+              "--served-model-name", "Qwen3-Embedding-0.6B", "--runner", "pooling",
+              "--host", "0.0.0.0", "--port", "8000", "--gpu-memory-utilization", "0.10", "--max-model-len", "8192"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, device_ids: ["0"], capabilities: [gpu]}]
+    ipc: host
+
+  ao-rerank:
+    image: vllm/vllm-openai:v0.17.0
+    container_name: ao-rerank
+    restart: unless-stopped
+    environment:
+      HF_HUB_OFFLINE: "1"
+      NVIDIA_VISIBLE_DEVICES: "0"
+    volumes:
+      - /srv/huggingface/hub/models--BAAI--bge-reranker-v2-m3:/models/rerank:ro
+    command: ["--model", "/models/rerank/snapshots/953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e",
+              "--served-model-name", "bge-reranker-v2-m3", "--runner", "pooling",
+              "--host", "0.0.0.0", "--port", "8000", "--gpu-memory-utilization", "0.10", "--max-model-len", "8192"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, device_ids: ["0"], capabilities: [gpu]}]
+    ipc: host
